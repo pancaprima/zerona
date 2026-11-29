@@ -1710,8 +1710,13 @@ impl WorkspaceHostInner {
         // every list for unrelated registry/presence changes.
         match chats {
             Some(Ok(chats)) => {
+                let store_root = self
+                    .store
+                    .path()
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
                 match crate::widget_chats_index::write_chats_index(
-                    self.store.path(),
+                    store_root,
                     &self.config.device_id,
                     &self.config.user_id,
                     &self.config.org_id,
@@ -1719,7 +1724,8 @@ impl WorkspaceHostInner {
                     &chats,
                 ) {
                     Ok(true) => {
-                        if let Ok(bytes) = std::fs::read(self.store.path().join("widget-chats.json"))
+                        if let Ok(bytes) =
+                            std::fs::read(store_root.join("widget-chats.json"))
                         {
                             *lock(&self.index_written) = Some(bytes.len() as u64);
                         }
