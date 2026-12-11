@@ -2178,6 +2178,7 @@ mod gate_tests {
                 name: "Claude Code".into(),
                 supports_steering: true,
                 steering_mode: SteeringMode::StepBoundary,
+                on_demand_steer: false,
                 reasoning_levels: vec![],
                 installed: true,
                 can_install: false,

@@ -1101,11 +1101,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      */
     func registerFcmPushTarget(token: String, prefs: PushPrefs) async throws 
     
-    /**
-     * Ask for session notifications on this device (APNs token as hex,
-     * "production" | "sandbox", and which kinds).
-     */
-
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
     func renameProject(spaceId: String, name: String?) throws 
@@ -1739,11 +1734,6 @@ open func registerFcmPushTarget(token: String, prefs: PushPrefs)async throws   {
         )
 }
     
-    /**
-     * Ask for session notifications on this device (APNs token as hex,
-     * "production" | "sandbox", and which kinds).
-     */
-
 open func registerPushTarget(token: String, environment: String, prefs: PushPrefs)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -4627,7 +4617,7 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
      * Assistant markdown row framing (default [`AssistantMarkdownStyle::Legacy`]).
      */
     func setAssistantMarkdownStyle(style: AssistantMarkdownStyle) 
-
+    
     func setDebugEntries(entries: [DebugEntry], working: Bool) 
     
     func setMath(enabled: Bool, face: MathFace, sizePercent: UInt16) 
@@ -4760,7 +4750,7 @@ open func setAssistantMarkdownStyle(style: AssistantMarkdownStyle)  {try! rustCa
     )
 }
 }
-
+    
 open func setDebugEntries(entries: [DebugEntry], working: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_transcriptview_set_debug_entries(
@@ -13401,9 +13391,14 @@ public enum ColorRole: Equatable, Hashable {
     case diffAddBar
     case diffDelBar
     case diffHunk
+    /**
+     * Assistant markdown row: filled card behind prose (opt-in; not user bubbles or tools).
+     */
     case proseCard
+    /**
+     * Hairline around [`ProseCard`].
+     */
     case proseCardBorder
-
     case dangerWash
     case dangerSoft
 
@@ -20029,8 +20024,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment() != 26476) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_register_fcm_push_target() != 54243) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {
-
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_rename_project() != 6571) {
@@ -20369,8 +20366,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_transcriptview_frame() != 49122) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_assistant_markdown_style() != 45724) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_debug_entries() != 8637) {
-
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_math() != 24625) {

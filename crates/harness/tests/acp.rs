@@ -4525,6 +4525,7 @@ for raw in sys.stdin:
                         message_id: None,
                         attachments: Vec::new(),
                         config: Some(Box::new(next_cfg)),
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -4975,6 +4976,7 @@ for raw in sys.stdin:
                         message_id: None,
                         attachments: vec![],
                         config: Some(Box::new(cfg)),
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -5243,6 +5245,7 @@ for raw in sys.stdin:
                         message_id: None,
                         attachments: vec![],
                         config: Some(Box::new(cfg)),
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -5451,6 +5454,7 @@ for raw in sys.stdin:
                         message_id: Some("msg-pre-stop".into()),
                         attachments: vec![],
                         config: None,
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -5859,6 +5863,7 @@ for raw in sys.stdin:
                     message_id: Some("msg-post-stop".into()),
                     attachments: vec![],
                     config: None,
+                    immediate: false,
                 })
                 .await
                 .unwrap();
@@ -5979,6 +5984,7 @@ for raw in sys.stdin:
                         message_id: None,
                         attachments: vec![],
                         config: Some(Box::new(cfg)),
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -6089,6 +6095,7 @@ for raw in sys.stdin:
                     message_id: Some("msg-b-during-stop".into()),
                     attachments: vec![],
                     config: None,
+                    immediate: false,
                 })
                 .await
                 .unwrap();
@@ -6099,6 +6106,7 @@ for raw in sys.stdin:
                     message_id: Some("msg-c-post-stop".into()),
                     attachments: vec![],
                     config: None,
+                    immediate: false,
                 })
                 .await
                 .unwrap();
@@ -6113,6 +6121,7 @@ for raw in sys.stdin:
                         message_id: Some("msg-b-after-done".into()),
                         attachments: vec![],
                         config: None,
+                        immediate: false,
                     })
                     .await
                     .unwrap();
@@ -6552,6 +6561,7 @@ for raw in sys.stdin:
             message_id: Some("msg-cfg-2".into()),
             attachments: vec![],
             config: Some(Box::new(cfg)),
+            immediate: false,
         })
         .await
         .unwrap();
@@ -6660,6 +6670,7 @@ for raw in sys.stdin:
                     message_id: Some("msg-pre-stop".into()),
                     attachments: vec![],
                     config: None,
+                    immediate: false,
                 })
                 .await
                 .unwrap();
@@ -6674,6 +6685,7 @@ for raw in sys.stdin:
                     message_id: Some("msg-post-stop".into()),
                     attachments: vec![],
                     config: None,
+                    immediate: false,
                 })
                 .await
                 .unwrap();

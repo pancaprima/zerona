@@ -11011,7 +11011,14 @@ mod tests {
         lock(&ledger).closed = true;
 
         let outcome = sessions
-            .steer_with(chat, "late steer", Vec::new(), Some("u-late-1".into()), now_ms())
+            .steer_with(
+                chat,
+                "late steer",
+                Vec::new(),
+                Some("u-late-1".into()),
+                false,
+                now_ms(),
+            )
             .await
             .unwrap();
         assert_eq!(
