@@ -1,18 +1,3 @@
-//! Engine crash & error capture:
-//! - Installs a Rust panic hook that spools scrubbed panic details (message,
-//!   `file:line:col`, thread name, forced backtrace, engine version,
-//!   platform/arch) atomically into `<data_dir>/crash-reports/` as JSON.
-//! - Registers a zero-hot-path-overhead `tracing::error!` sink (via
-//!   `zeron_cli::set_error_log_sink`) that deduplicates and spools non-panicking
-//!   engine errors (`kind: "engine_error"`) with a strict fixed-cap ring buffer
-//!   and per-process cap.
-//! - Provides a one-shot startup uploader (`maybe_spawn_startup_upload`) for
-//!   headless / Cloud engines that runs **only** if spooled `.json` files
-//!   already exist on disk (zero tasks, zero HTTP clients, zero idle memory
-//!   when the spool directory is empty).
-//!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`.
-
 use std::{
     backtrace::Backtrace,
     cell::Cell,
@@ -33,15 +18,13 @@ const MAX_SPOOL_FILES: usize = 32;
 const MAX_SPOOL_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_BATCH: usize = 10;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(6);
-/// Fixed-cap ring size for `tracing::error!` dedup (zero heap memory until first error).
 const ERROR_DEDUP_SLOTS: usize = 16;
-/// Cooldown before the same `(target, location, headline)` error can spool again.
 const ERROR_DEDUP_WINDOW: Duration = Duration::from_secs(5 * 60);
-/// Hard cap on spooled `engine_error` events per engine process lifetime.
 const MAX_SESSION_ENGINE_ERRORS: usize = 20;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CRASH_DIR: OnceLock<PathBuf> = OnceLock::new();
 static ENGINE_SOURCE: OnceLock<&'static str> = OnceLock::new();
 static ERROR_DEDUP: Mutex<Option<ErrorDedupRing>> = Mutex::new(None);
@@ -91,17 +74,12 @@ impl ErrorDedupRing {
     }
 }
 
-fn reporting_disabled() -> bool {
-    if cfg!(test) {
-        return true;
-    }
-    matches!(
-        std::env::var("ZERON_DISABLE_ERROR_REPORTING")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1" | "true" | "TRUE" | "yes" | "YES")
-    )
+fn reporting_disabled_globally() -> bool {
+    cfg!(test) || zeron_proto::error_reporting_disabled_by_env()
+}
+
+fn reporting_enabled_for(data_dir: &Path) -> bool {
+    !reporting_disabled_globally() && zeron_proto::error_reporting_preference(data_dir)
 }
 
 fn detect_engine_source(data_dir: &Path) -> &'static str {
@@ -112,10 +90,8 @@ fn detect_engine_source(data_dir: &Path) -> &'static str {
     }
 }
 
-/// Install the process-wide engine panic spool hook and `tracing::error!` sink
-/// (idempotent). Spawns zero threads and allocates zero buffers at idle.
 pub fn install_panic_hook() {
-    if reporting_disabled() {
+    if reporting_disabled_globally() {
         return;
     }
     if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -124,6 +100,7 @@ pub fn install_panic_hook() {
     let data_dir = crate::paths::data_dir();
     let source = detect_engine_source(&data_dir);
     let crash_dir = data_dir.join("crash-reports");
+    let _ = DATA_DIR.set(data_dir.clone());
     let _ = CRASH_DIR.set(crash_dir.clone());
     let _ = ENGINE_SOURCE.set(source);
 
@@ -134,6 +111,9 @@ pub fn install_panic_hook() {
         let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
         if !already_in {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !reporting_enabled_for(&data_dir) {
+                    return;
+                }
                 let message = panic_payload_message(info.payload());
                 let location = info
                     .location()
@@ -160,6 +140,9 @@ pub fn install_panic_hook() {
 }
 
 fn on_tracing_error(record: &ErrorLogRecord<'_>) {
+    if !zeron_cli::should_capture_error_log(record.target) {
+        return;
+    }
     if IN_PANIC_HOOK.with(Cell::get) {
         return;
     }
@@ -168,9 +151,12 @@ fn on_tracing_error(record: &ErrorLogRecord<'_>) {
         return;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(crash_dir) = CRASH_DIR.get() else {
+        let (Some(data_dir), Some(crash_dir)) = (DATA_DIR.get(), CRASH_DIR.get()) else {
             return;
         };
+        if !reporting_enabled_for(data_dir) {
+            return;
+        }
         let source = ENGINE_SOURCE.get().copied().unwrap_or("engine");
         let location = match (record.file, record.line) {
             (Some(f), Some(l)) => Some(format!("{f}:{l}")),
@@ -201,7 +187,6 @@ fn on_tracing_error(record: &ErrorLogRecord<'_>) {
 }
 
 fn hash_error_signature(target: &str, location: Option<&str>, message: &str) -> u64 {
-    // Compact FNV-1a 64-bit hash over target + location + first line of message.
     const OFFSET: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     let mut h = OFFSET;
@@ -223,12 +208,8 @@ fn hash_error_signature(target: &str, location: Option<&str>, message: &str) -> 
     h
 }
 
-/// One-shot startup crash spool drain for headless / Cloud engines.
-/// Checks synchronously whether `<data_dir>/crash-reports/` contains any `.json`
-/// files; if empty (the 99.99% case), returns immediately with zero tasks,
-/// zero HTTP clients, and zero memory overhead.
 pub fn maybe_spawn_startup_upload(data_dir: PathBuf, edge_url: String) {
-    if reporting_disabled() {
+    if !reporting_enabled_for(&data_dir) {
         return;
     }
     let crash_dir = data_dir.join("crash-reports");
@@ -236,8 +217,10 @@ pub fn maybe_spawn_startup_upload(data_dir: PathBuf, edge_url: String) {
         return;
     }
     tokio::spawn(async move {
-        // Brief settle delay so Cloud sandbox networking/DNS is ready after wake.
         tokio::time::sleep(Duration::from_secs(3)).await;
+        if !reporting_enabled_for(&data_dir) {
+            return;
+        }
         drain_spool_async(&data_dir, &crash_dir, &edge_url).await;
     });
 }
@@ -252,7 +235,6 @@ fn has_spooled_json(crash_dir: &Path) -> bool {
 }
 
 fn resolve_upload_edge_url(data_dir: &Path, default_edge_url: &str) -> String {
-    // Cloud runners store their enrolled edge URL in `runner.json`.
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("runner.json"))
         && let Ok(parsed) = serde_json::from_str::<Json>(&raw)
         && let Some(url) = parsed
@@ -267,7 +249,6 @@ fn resolve_upload_edge_url(data_dir: &Path, default_edge_url: &str) -> String {
 }
 
 fn read_optional_session_bearer(data_dir: &Path) -> Option<String> {
-    // Read-only best-effort bearer for user attribution; never rotates tokens.
     let raw = std::fs::read_to_string(data_dir.join("session.json")).ok()?;
     let parsed: Json = serde_json::from_str(&raw).ok()?;
     parsed
@@ -317,7 +298,6 @@ async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: 
         return;
     }
 
-    // Ephemeral HTTP client dropped immediately when this one-shot task exits.
     let Ok(client) = reqwest::Client::builder()
         .timeout(UPLOAD_TIMEOUT)
         .pool_max_idle_per_host(0)
@@ -330,6 +310,9 @@ async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: 
     let bearer = read_optional_session_bearer(data_dir);
 
     for chunk in fresh.chunks(MAX_BATCH) {
+        if !reporting_enabled_for(data_dir) {
+            break;
+        }
         let mut events = Vec::with_capacity(chunk.len());
         let mut valid_paths = Vec::with_capacity(chunk.len());
         for path in chunk {
@@ -479,7 +462,6 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     input[..end].to_string()
 }
 
-/// Scrub local usernames in filesystem paths and common bearer/API secrets.
 pub fn scrub_text(input: &str) -> String {
     let mut out = scrub_path_segment(input, "/Users/", '/');
     out = scrub_path_segment(&out, "/home/", '/');
@@ -607,7 +589,6 @@ mod tests {
         assert!(!ring.should_record(sig, t0 + Duration::from_secs(30)));
         assert!(ring.should_record(sig, t0 + ERROR_DEDUP_WINDOW + Duration::from_secs(1)));
 
-        // Different errors up to the session cap are bounded.
         let mut accepted = 2;
         for i in 0..50u64 {
             if ring.should_record(1000 + i, t0) {
@@ -634,5 +615,21 @@ mod tests {
             resolve_upload_edge_url(dir.path(), "https://edge.zeron.sh"),
             "https://edge-staging.zeron.sh"
         );
+    }
+
+    #[test]
+    fn filters_webrtc_ice_probe_errors_while_keeping_engine_errors() {
+        assert!(!zeron_cli::should_capture_error_log(
+            "webrtc::peer_connection::driver"
+        ));
+        assert!(!zeron_cli::should_capture_error_log(
+            "webrtc::peer_connection::transports::stun_gatherer"
+        ));
+        assert!(!zeron_cli::should_capture_error_log(
+            "rtc_sctp::association"
+        ));
+        assert!(zeron_cli::should_capture_error_log(
+            "zeron_engine::doc_host"
+        ));
     }
 }

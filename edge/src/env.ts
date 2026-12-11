@@ -1,4 +1,5 @@
 import type { VaultRpc } from "../vault/src/api";
+import type { AccountPurgeParams } from "./account-purge";
 import type { CloudAccount, LifecycleParams, ProvisionParams } from "./cloud/cloud-account";
 import type { CloudIndex } from "./cloud/cloud-index";
 
@@ -75,6 +76,7 @@ export interface Env {
   CLOUD_WAKE?: Workflow<LifecycleParams>;
   CLOUD_SLEEP?: Workflow<LifecycleParams>;
   CLOUD_DELETE?: Workflow<LifecycleParams>;
+  ACCOUNT_PURGE?: Workflow<AccountPurgeParams>;
   /** zeron-vault's `VaultApi` entrypoint (service binding; no HTTP). */
   VAULT?: VaultRpc;
   /** Provider for NEW Cloud sandboxes (cloud/providers): "boat" (default)
@@ -149,12 +151,23 @@ export interface Env {
    * Unset ⇒ nobody (everyone under AUTH_MODE=dev). Set as a Worker secret/var
    * in Cloudflare so access changes take effect immediately without a deploy. */
   ADMIN_ACCESS?: string;
+  ZERON_SUPERADMIN?: string;
   /** HMAC signing secret for `admin.zeron.sh` session cookies (wrangler secret).
    * When unset, derives a domain-separated key from WORKOS_API_KEY / ADMIN_TOKEN. */
   ADMIN_SESSION_SECRET?: string;
   /** D1 database storing error/crash issues, events, and FTS5 search index
    * (migrations/0001_errors.sql). Optional until provisioned. */
   ERRORS_DB?: D1Database;
+  /** Per-review Durable Object running the custom PR review harness + on-demand Boat.dev VM. */
+  PR_REVIEWERS?: DurableObjectNamespace<import("./pr-reviewer-do").PrReviewer>;
+  /** Optional GitHub App webhook HMAC-SHA256 secret for POST /webhooks/github auto-sync. */
+  GITHUB_WEBHOOK_SECRET?: string;
+  /** Optional registered OpenAI "Sign in with ChatGPT" OAuth client ID (`oaiapp_...`) for
+   * 1-click web callback on `admin.zeron.sh/connections/chatgpt/siwc/callback`. When unset,
+   * Zeron Admin uses OpenAI's official `dynamic_agent_client` SIWC registration flow. */
+  OPENAI_SIWC_CLIENT_ID?: string;
+  /** Optional confidential client secret for a pre-registered Sign in with ChatGPT web app. */
+  OPENAI_SIWC_CLIENT_SECRET?: string;
   /** Error ingest rate limit per client IP (POST /telemetry/errors). Unset ⇒ unlimited. */
   ERROR_INGEST?: RateLimit;
   /** Days to retain raw `error_events` rows in D1 (default 90). */

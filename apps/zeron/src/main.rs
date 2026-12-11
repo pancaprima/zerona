@@ -1,18 +1,14 @@
-//! zeron — the command line with the engine linked in: `zeron headless` runs
-//! the engine alone, and the engine's other subcommands run here. It starts
-//! local-only without credentials. `zeron login` and `zeron logout` select
-//! the profile used by the next engine start without mutating a live runtime.
-//!
-//! The command line is `zeron_cli`'s (shared with the engine helper and the
-//! zgx interface). The desktop app is the zgx interface (apps/zgx), which
-//! ships its own `zeron`: this one opens no window.
-
 use zeron_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
-    // The engine runs its own executable as an agent's stdio MCP forwarder
-    // (`zeron headless`'s agents) and stateless agent CLI (`zeron mcp tools|...`,
-    // `zeron tool ...`): first, before any setup, to stay tiny and ~2 ms fast.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--keychain-update-helper") {
+        std::process::exit(zeron_engine::agent_accounts::run_keychain_update_helper());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--builtin-plugins-digest") {
+        println!("{}", zeron_engine::builtin_plugins_digest());
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("mcp-proxy") {
         return zeron_mcp::proxy::run();
     }

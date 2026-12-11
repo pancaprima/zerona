@@ -1,18 +1,3 @@
-//! Delegated work, on the parent's host: every turn a chat hands one of its
-//! children is a [`DelegatedTask`] kept here (across restarts), its child is
-//! watched on whichever device runs it, and the parent is woken once with
-//! whatever settled.
-//!
-//! The parent's own turn ends like any other. While it has tasks whose result
-//! it hasn't been told, its completion is held back
-//! ([`crate::sessions`]: `Inner::set_status_with_completion`) and its chat
-//! reads Waiting, whatever harness runs it: nothing here needs a live
-//! runtime, so one that exits between turns waits as well as one that parks.
-//!
-//! A child is watched by its synced session row, the same for this device's
-//! and any other's. A row nobody refreshes says nothing: a child whose device
-//! is asleep or offline is still running until its host says otherwise.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,31 +16,18 @@ use crate::doc_host::DocHost;
 use crate::sessions::SessionsEngine;
 use crate::workspace_host::WorkspaceHost;
 
-/// How much of a child's reply its parent is sent.
 const RESULT_LIMIT: usize = 12_000;
-/// Tasks told or disposed are kept this long, for `task_status` and the list.
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
-/// And no more of them than this per parent.
 const KEEP_PER_PARENT: usize = 100;
-/// A Cloud machine stays up for a child heard from this recently.
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
-/// Between looks for what a child asks, while its transcript is behind.
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
-/// A wake that can't be sent is given up on after this many tries.
 const MAX_WAKE_TRIES: u32 = 8;
 
-/// How long things wait (tests shorten it).
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// What settles this close together goes in one wake.
     pub coalesce: Duration,
-    /// A child's question waits this long for the person before its parent
-    /// is asked.
     pub question_grace: Duration,
-    /// Between looks while anything is held.
     pub tick: Duration,
-    /// How long a settled child's reply is waited for, here and on another
-    /// device.
     pub reply_local: Duration,
     pub reply_remote: Duration,
 }
@@ -72,7 +44,6 @@ impl Default for Timing {
     }
 }
 
-/// What a parent hands a child.
 #[derive(Debug, Clone)]
 pub struct NewTask {
     pub parent_chat_id: String,
@@ -92,8 +63,6 @@ pub struct NewTask {
 #[serde(default, rename_all = "camelCase")]
 struct State {
     tasks: Vec<DelegatedTask>,
-    /// Parent turns the person stopped (`parent chat`, `turn`): what they
-    /// started, and anything they still start, wakes nobody.
     stopped: Vec<(String, String)>,
 }
 
@@ -105,17 +74,13 @@ pub struct Delegations {
 struct Store {
     path: PathBuf,
     state: Mutex<State>,
-    /// Rung on every change.
     changed: tokio::sync::watch::Sender<u64>,
     timing: Mutex<Timing>,
-    /// Tasks whose reply is being read.
     finalizing: Mutex<HashSet<String>>,
-    /// Parents being woken.
     waking: Mutex<HashSet<String>>,
-    /// Wakes that failed: tries so far, and when to try again.
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
-    /// When each child was first seen asking its current question.
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
+    last_live: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -136,7 +101,6 @@ impl Delegations {
             })
             .unwrap_or_default();
         for task in &mut state.tasks {
-            // The call that blocked on it died with the engine.
             if task.is_open() {
                 task.mode = DelegationMode::Async;
             }
@@ -151,6 +115,7 @@ impl Delegations {
                 waking: Mutex::default(),
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
+                last_live: Mutex::default(),
             }),
         }
     }
@@ -165,7 +130,6 @@ impl Delegations {
         *lock(&self.inner.timing)
     }
 
-    /// Apply `change`, keeping what it left on disk before anyone acts on it.
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let out = {
             let mut state = lock(&self.inner.state);
@@ -195,11 +159,6 @@ impl Delegations {
         })
     }
 
-    // ---- what the parent's tools do ----------------------------------------
-
-    /// Record a turn handed to a child, before it's sent. An open task of the
-    /// same child is superseded: its turn is the one this message joins or
-    /// follows, and one result answers both.
     pub fn register(&self, new: NewTask) -> Result<DelegatedTask, String> {
         self.update(|state| {
             let turn = (new.parent_chat_id.clone(), new.parent_turn_id.clone());
@@ -245,7 +204,6 @@ impl Delegations {
         })
     }
 
-    /// The parent's own tasks, oldest first.
     pub fn of_parent(&self, parent: &str) -> Vec<DelegatedTask> {
         lock(&self.inner.state)
             .tasks
@@ -279,8 +237,6 @@ impl Delegations {
         self.of_parent(parent).into_iter().find(|t| t.task_id == task_id)
     }
 
-    /// The parent took a task back: it's told nothing more of it. The caller
-    /// stops the child.
     pub fn cancel(&self, parent: &str, task_id: &str) -> Option<DelegatedTask> {
         self.owned(parent, task_id)?;
         self.update_task(task_id, |task| {
@@ -294,7 +250,6 @@ impl Delegations {
         })
     }
 
-    /// A task whose message couldn't be sent: as if it never was.
     pub fn discard(&self, parent: &str, task_id: &str) -> bool {
         self.owned(parent, task_id).is_some()
             && self.update(|state| {
@@ -304,7 +259,6 @@ impl Delegations {
             })
     }
 
-    /// A wait that gave up: its result is pushed when there is one.
     pub fn make_async(&self, parent: &str, task_id: &str) -> bool {
         self.owned(parent, task_id).is_some()
             && self
@@ -312,7 +266,6 @@ impl Delegations {
                 .is_some()
     }
 
-    /// A tool call returned the child's result to the parent itself.
     pub fn acknowledge(&self, parent: &str, task_id: &str, status: Option<DelegatedStatus>) -> bool {
         self.owned(parent, task_id).is_some()
             && self
@@ -328,8 +281,6 @@ impl Delegations {
                 .is_some()
     }
 
-    /// The person stopped (or put away) the parent: nothing it started wakes
-    /// it again. Returns what still ran, for the caller to stop.
     pub fn stop_parent(&self, parent: &str, current_turn: Option<&str>) -> Vec<DelegatedTask> {
         let held = current_turn.is_some()
             || lock(&self.inner.state)
@@ -367,10 +318,6 @@ impl Delegations {
         })
     }
 
-    // ---- what the parent's chat reads ---------------------------------------
-
-    /// What holds `parent`'s completion back: `None` when nothing does, else
-    /// the children still at it (none, while the last result is on its way).
     pub fn waiting_on(&self, parent: &str) -> Option<Vec<WaitingOn>> {
         let state = lock(&self.inner.state);
         let mut held = state
@@ -412,20 +359,24 @@ impl Delegations {
             .collect()
     }
 
-    /// Parents a Cloud machine stays up for: their children were heard from
-    /// lately, so a wake may come.
     pub fn parents_expecting(&self, now: DateTime<Utc>) -> usize {
+        let last_live = lock(&self.inner.last_live);
         lock(&self.inner.state)
             .tasks
             .iter()
-            .filter(|t| t.holds_parent() && now - t.updated_at < HOLDS_MACHINE)
+            .filter(|t| {
+                let fresh_at = last_live
+                    .get(&t.task_id)
+                    .copied()
+                    .map_or(t.updated_at, |seen| t.updated_at.max(seen));
+                t.holds_parent() && now - fresh_at < HOLDS_MACHINE
+            })
             .map(|t| t.parent_chat_id.as_str())
             .collect::<HashSet<_>>()
             .len()
     }
 }
 
-/// Forget what's long told, and stopped turns nothing refers to.
 fn prune(state: &mut State) {
     let cutoff = Utc::now() - KEEP_SETTLED;
     state.tasks.retain(|t| t.holds_parent() || t.updated_at > cutoff);
@@ -455,7 +406,6 @@ fn row_of<'a>(sessions: &'a [Session], task: &DelegatedTask) -> Option<&'a Sessi
         .find(|s| s.chat_id == task.child_chat_id && s.device_id == task.target_device_id)
 }
 
-/// A child's row as a task is sent.
 pub fn baseline_of(sessions: &[Session], chat: &Chat) -> DelegationBaseline {
     sessions
         .iter()
@@ -467,8 +417,6 @@ pub fn baseline_of(sessions: &[Session], chat: &Chat) -> DelegationBaseline {
         .unwrap_or_default()
 }
 
-/// What a child's row says of a task. `None`: nothing to go by (no row, or
-/// one whose device went quiet), so it stands as it was.
 fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> Option<DelegatedStatus> {
     let row = row?;
     if zeron_proto::view::session_stale(row, now) {
@@ -481,8 +429,6 @@ fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> 
         SessionStatus::Working => Some(DelegatedStatus::Running),
         SessionStatus::AwaitingInput => Some(DelegatedStatus::AwaitingInput),
         SessionStatus::Errored => (outcome.is_some() || task.saw_active).then_some(DelegatedStatus::Failed),
-        // Its turn ended into a wait of its own: not done, and its completion
-        // is held back. (A wait whose device went quiet says nothing.)
         SessionStatus::Idle if row.waiting.is_some() => zeron_proto::view::waiting(Some(row), now)
             .is_some()
             .then_some(DelegatedStatus::Running),
@@ -492,21 +438,15 @@ fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> 
             }
             let outcome = outcome?;
             match outcome.status {
-                // Its engine stopped, and its next start goes on with it.
                 DoneStatus::Interrupted if outcome.resumes => None,
                 DoneStatus::Interrupted => Some(DelegatedStatus::Cancelled),
                 DoneStatus::Errored => Some(DelegatedStatus::Failed),
-                // (A turn whose completion goes on into the next one.)
                 DoneStatus::Completed => None,
             }
         }
     }
 }
 
-// ---- the supervisor ---------------------------------------------------------
-
-/// Watches every open task until the engine goes, picking up where the last
-/// one left off.
 #[derive(Clone)]
 pub(crate) struct Supervisor {
     pub(crate) tasks: Delegations,
@@ -525,6 +465,7 @@ impl Supervisor {
         let mut rows = self.workspace.merged_sessions_watch(self.sessions.watch_sessions());
         let mut chats = self.workspace.watch_chats();
         let mut changed = self.tasks.inner.changed.subscribe();
+        let mut wake = zeron_sync::wake::subscribe();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
         loop {
@@ -532,30 +473,34 @@ impl Supervisor {
             let chat_rows = chats.borrow_and_update().clone();
             changed.borrow_and_update();
             let next = self.look(&sessions, &chat_rows).await;
-            // Every parent held now or a moment ago reads what it waits on.
             let parents = self.tasks.parents();
             for parent in known.union(&parents) {
                 self.sessions.refresh_delegated(parent);
             }
             known = parents;
+            let beat_in = self
+                .sessions
+                .heartbeat_and_next_in(known.iter().map(String::as_str));
+            let wake_in = match (next, beat_in) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             let tick = async {
-                match (known.is_empty(), next) {
-                    (true, _) => std::future::pending().await,
-                    (false, next) => {
-                        tokio::time::sleep(next.unwrap_or(self.tasks.timing().tick).min(self.tasks.timing().tick)).await
-                    }
+                match wake_in {
+                    None => std::future::pending().await,
+                    Some(delay) => tokio::time::sleep(delay).await,
                 }
             };
             tokio::select! {
                 changed = rows.changed() => if changed.is_err() { return },
                 changed = chats.changed() => if changed.is_err() { return },
                 changed = changed.changed() => if changed.is_err() { return },
-                () = tick => for parent in &known { self.sessions.heartbeat(parent) },
+                _ = wake.recv(), if !known.is_empty() => {}
+                () = tick => {}
             }
         }
     }
 
-    /// Wakes a stop cut off between being recorded and reaching the chat.
     async fn redeliver(&self) {
         for task in self.tasks.held() {
             let Some(message) = task
@@ -581,8 +526,6 @@ impl Supervisor {
         }
     }
 
-    /// One look at everything held. Returns how soon the next is due, when
-    /// that's sooner than a tick.
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
@@ -603,7 +546,6 @@ impl Supervisor {
                 self.settle(&task.task_id, DelegatedStatus::Cancelled, Some(why.to_owned()));
                 continue;
             }
-            // (Re-homed: watched where it runs now.)
             let device = child
                 .map(|c| c.device_id.clone())
                 .filter(|device| *device != task.target_device_id);
@@ -618,13 +560,12 @@ impl Supervisor {
                 self.finalize(task, status);
                 continue;
             }
+            lock(&self.tasks.inner.last_live).insert(task.task_id.clone(), now);
             if status != task.status || (!task.saw_active && status == DelegatedStatus::Running) {
                 self.tasks.update_task(&task.task_id, |task| {
                     task.status = status;
                     task.saw_active = true;
                     if status != DelegatedStatus::AwaitingInput {
-                        // Answered (by the person, or the parent): a wake
-                        // that would have told the parent goes with it.
                         task.input = None;
                     }
                 });
@@ -636,6 +577,14 @@ impl Supervisor {
                 next = Some(QUESTION_RETRY);
             }
         }
+        let open_ids: HashSet<String> = self
+            .tasks
+            .held()
+            .into_iter()
+            .filter(DelegatedTask::is_open)
+            .map(|t| t.task_id)
+            .collect();
+        lock(&self.tasks.inner.last_live).retain(|id, _| open_ids.contains(id));
         for parent in self.tasks.parents() {
             if let Some(due) = self.wake(&parent) {
                 next = Some(next.map_or(due, |n| n.min(due)));
@@ -644,8 +593,6 @@ impl Supervisor {
         next
     }
 
-    /// Stop what `parent` started, for good: the person's Stop, or its chat
-    /// put away.
     fn stop(&self, parent: &str, current_turn: Option<&str>) {
         for task in self.tasks.stop_parent(parent, current_turn) {
             interrupt(&self.doc_host, &task.child_chat_id);
@@ -665,9 +612,6 @@ impl Supervisor {
         });
     }
 
-    /// Read a settled child's reply, then settle its task. Its row and its
-    /// transcript sync separately, so a reply on another device may be a
-    /// while behind; what can't be read in time is said to be in the chat.
     fn finalize(&self, task: DelegatedTask, status: DelegatedStatus) {
         if !lock(&self.tasks.inner.finalizing).insert(task.task_id.clone()) {
             return;
@@ -683,11 +627,8 @@ impl Supervisor {
                 let read = read_reply(&this.doc_host, &task);
                 match read {
                     Reply::Said(text) => break Some(text),
-                    // An interrupted or failed turn may well have said nothing.
                     Reply::Nothing if status != DelegatedStatus::Completed => break None,
                     _ if tokio::time::Instant::now() + pause >= deadline => {
-                        // The row ended another turn (a message before this
-                        // one's): this task's own is still to come.
                         if matches!(read, Reply::NotSent) && local {
                             this.rebase(&task);
                             lock(&this.tasks.inner.finalizing).remove(&task.task_id);
@@ -719,10 +660,6 @@ impl Supervisor {
         }
     }
 
-    /// A child asks something: noted for its parent when it's the kind an
-    /// agent may answer. An approval is the person's, always: it shows on the
-    /// parent's chat instead. False while its transcript doesn't say yet (it
-    /// syncs apart from its row).
     fn note_question(&self, task: &DelegatedTask) -> bool {
         let Some((request_id, questions)) = open_question(&self.doc_host, &task.child_chat_id) else {
             return false;
@@ -743,8 +680,6 @@ impl Supervisor {
         true
     }
 
-    /// Send `parent` what it hasn't been told, if it can be told now. Returns
-    /// when to look again, when something is nearly due.
     fn wake(&self, parent: &str) -> Option<Duration> {
         if self.sessions.turn_in_flight(parent) || lock(&self.tasks.inner.waking).contains(parent) {
             return None;
@@ -824,7 +759,6 @@ impl Supervisor {
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
         };
         let text = delegation::wake_message(&notice, &body);
-        // Recorded first: a stop between the two finds it and looks.
         for task in &tasks {
             self.tasks.update_task(&task.task_id, |task| match kind {
                 WakeKind::Results => {
@@ -844,8 +778,6 @@ impl Supervisor {
             let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
             let sent = match sent {
                 Ok(true) => true,
-                // (A turn began meanwhile, or nothing may start just now: its
-                // end, or the next look, tries again.)
                 Ok(false) => {
                     let mut backoff = lock(&this.tasks.inner.backoff);
                     let tries = backoff.get(&parent).map_or(0, |(tries, _)| *tries);
@@ -859,8 +791,6 @@ impl Supervisor {
                     let tries = backoff.get(&parent).map_or(1, |(tries, _)| tries + 1);
                     let wait = Duration::from_secs(2u64 << tries.min(7));
                     backoff.insert(parent.clone(), (tries, tokio::time::Instant::now() + wait));
-                    // Told nothing further: the chat isn't held for a wake
-                    // that isn't coming. (The results are in their chats.)
                     tries >= MAX_WAKE_TRIES
                 }
             };
@@ -888,7 +818,6 @@ impl Supervisor {
     }
 }
 
-/// Stop a child's turn, wherever it runs.
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
     if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt {}) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
@@ -986,13 +915,9 @@ fn clip(text: &str) -> String {
     format!("{head}\n… (cut short: read_chat has the rest)")
 }
 
-/// A child's reply to a task's message, as its transcript stands here.
 enum Reply {
-    /// The message hasn't reached the transcript.
     NotSent,
-    /// Its turn has written nothing final yet.
     Writing,
-    /// Its turn wrote no words.
     Nothing,
     Said(String),
 }
@@ -1020,7 +945,6 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
             match part {
                 MessagePart::Text { text: t, .. } => text.push(t),
                 MessagePart::Error { message, .. } => text.push(message),
-                // (The words after its last tool call are the reply.)
                 MessagePart::Tool { .. } => text.clear(),
                 _ => {}
             }
@@ -1037,7 +961,6 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
     }
 }
 
-/// What `chat` asks now, from its latest open question.
 fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
     let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
@@ -1051,7 +974,6 @@ fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_pr
     })
 }
 
-/// The parent turn a task belongs to: the message that opened it.
 pub(crate) fn current_turn(doc_host: &DocHost, chat: &str) -> String {
     doc_host
         .open(chat)
@@ -1191,7 +1113,6 @@ mod tests {
         assert_eq!(evidence(&task, Some(&idle), now), None, "the turn before isn't this one");
         idle.last_completed_turn = Some("after".into());
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Completed));
-        // Ended into a wait of its own: not done.
         idle.last_completed_turn = Some("before".into());
         idle.waiting = Some(zeron_proto::SessionWaiting { since: now, on: vec![] });
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Running));
@@ -1202,7 +1123,6 @@ mod tests {
             resumes: false,
         });
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Cancelled));
-        // (Not one its engine's own stop cut off: that goes on.)
         idle.last_turn_outcome.as_mut().unwrap().resumes = true;
         assert_eq!(evidence(&task, Some(&idle), now), None);
         idle.last_turn_outcome.as_mut().unwrap().resumes = false;
@@ -1232,5 +1152,117 @@ mod tests {
         let kept = store.of_parent("parent");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].child_chat_id, "b");
+    }
+
+    #[test]
+    fn parents_expecting_follows_live_child_evidence_past_thirty_minutes() {
+        let (_dir, store) = store();
+        let task = store.register(new_task("a", "t1")).unwrap();
+        let now = Utc::now();
+        store.update(|state| {
+            state.tasks[0].updated_at = now - HOLDS_MACHINE - chrono::Duration::minutes(5);
+        });
+        assert_eq!(store.parents_expecting(now), 0);
+
+        lock(&store.inner.last_live).insert(task.task_id.clone(), now - chrono::Duration::seconds(10));
+        assert_eq!(store.parents_expecting(now), 1);
+
+        lock(&store.inner.last_live).insert(
+            task.task_id,
+            now - HOLDS_MACHINE - chrono::Duration::seconds(1),
+        );
+        assert_eq!(store.parents_expecting(now), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_heartbeats_waiting_parent_even_under_constant_session_churn() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.workspace
+            .create_chat("parent", None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace
+            .create_chat_with_parent("child", None, Some(&core.device_id), None, None, Some("parent".into()))
+            .unwrap();
+        core.workspace
+            .create_chat("noisy", None, Some(&core.device_id), None, None)
+            .unwrap();
+
+        core.sessions
+            .delegations()
+            .register(NewTask {
+                parent_chat_id: "parent".into(),
+                parent_turn_id: "t1".into(),
+                child_chat_id: "child".into(),
+                target_device_id: core.device_id.clone(),
+                message_id: "m1".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                title: "Child work".into(),
+                mode: DelegationMode::Async,
+                completion_wake: CompletionWake::Always,
+                baseline: DelegationBaseline::default(),
+            })
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !core
+                .sessions
+                .session_status("parent")
+                .is_some_and(|s| s.waiting.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("parent enters waiting");
+
+        let old = Utc::now()
+            - chrono::Duration::milliseconds(zeron_proto::view::SESSION_HEARTBEAT_MS + 5_000);
+        core.sessions.set_updated_at_for_tests("parent", old);
+
+        let churn_workspace = core.workspace.clone();
+        let churn_device = core.device_id.clone();
+        let churn = tokio::spawn(async move {
+            for i in 0..20 {
+                let mut noisy = row(if i % 2 == 0 {
+                    SessionStatus::Working
+                } else {
+                    SessionStatus::Idle
+                });
+                noisy.chat_id = "noisy".into();
+                noisy.device_id = churn_device.clone();
+                noisy.updated_at = Utc::now();
+                churn_workspace.record_session(&noisy);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while core
+                .sessions
+                .session_status("parent")
+                .is_none_or(|s| s.updated_at <= old)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("parent heartbeat must not be starved by session churn");
+
+        let parent = core.sessions.session_status("parent").unwrap();
+        assert!(parent.waiting.is_some());
+        assert!(
+            zeron_proto::view::waiting(Some(&parent), Utc::now()).is_some(),
+            "parent waiting row remains fresh"
+        );
+        churn.abort();
+        core.shutdown().await;
     }
 }

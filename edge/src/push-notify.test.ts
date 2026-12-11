@@ -20,7 +20,6 @@ const session = (status: string, turn: string | null, updatedAt = NOW): Row => (
   clocks: {}
 });
 
-// The desktop's cases (crates/ui/src/sound.rs tests), row for row.
 describe("notificationFor (desktop parity)", () => {
   it("a completed turn notifies once", () => {
     const working = session("working", null);
