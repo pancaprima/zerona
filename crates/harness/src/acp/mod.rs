@@ -5921,6 +5921,7 @@ fn filter_queues_after_stop(
     queued_steers: &mut VecDeque<PromptInput>,
     steer_backlog: &mut VecDeque<PromptInput>,
     steering_call: &mut Option<(PromptInput, BoxFuture<'static, Result<Value, HarnessError>>)>,
+    slash_steer_call: &mut Option<(PromptInput, BoxFuture<'static, Result<Value, HarnessError>>)>,
     deferred: &mut VecDeque<crate::SteerMessage>,
     deferred_check_deadline: &mut Option<tokio::time::Instant>,
     released: &mut Option<crate::SteerMessage>,
@@ -5933,6 +5934,13 @@ fn filter_queues_after_stop(
     steer_backlog.retain(|p| keep_after_stop(p.turn_gen, target));
     dropped_any |= steer_backlog.len() != before_backlog;
     if let Some((text, _)) = steering_call.take() {
+        if keep_after_stop(text.turn_gen, target) {
+            queued_steers.push_back(text);
+        } else {
+            dropped_any = true;
+        }
+    }
+    if let Some((text, _)) = slash_steer_call.take() {
         if keep_after_stop(text.turn_gen, target) {
             queued_steers.push_back(text);
         } else {
@@ -6690,6 +6698,7 @@ async fn run_session(session: Session) {
                     &mut queued_steers,
                     &mut steer_backlog,
                     &mut steering_call,
+                    &mut slash_steer_call,
                     &mut deferred,
                     &mut deferred_check_deadline,
                     &mut released,
@@ -6839,6 +6848,7 @@ async fn run_session(session: Session) {
                         &mut queued_steers,
                         &mut steer_backlog,
                         &mut steering_call,
+                        &mut slash_steer_call,
                         &mut deferred,
                         &mut deferred_check_deadline,
                         &mut released,
@@ -6904,6 +6914,90 @@ async fn run_session(session: Session) {
                         }
                     }
                 }
+                let slash_steer_ack_filter = slash_steer_call.is_some();
+                if let Some((text, mut fut)) = slash_steer_call.take() {
+                    let settled = tokio::time::timeout(Duration::from_millis(1000), &mut fut).await;
+                    let mut consumer_gone = false;
+                    while let Ok(inc) = incoming.try_recv() {
+                        match inc {
+                            Incoming::Notification { method, params } => {
+                                if swallow_slash_steer_ack_notification(
+                                    &method,
+                                    &params,
+                                    slash_steer_ack_filter,
+                                    &mut slash_steer_no_active,
+                                ) {
+                                    continue;
+                                }
+                                let events = session_update_events(
+                                    &method,
+                                    &params,
+                                    &session_id,
+                                    &mut subagents,
+                                );
+                                for ev in events {
+                                    if !send(&event_tx, ev).await {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            Incoming::Request { id, method, params } => {
+                                for ev in handle_server_request_live(
+                                    &client,
+                                    id,
+                                    &method,
+                                    &params,
+                                    &request_input,
+                                    &session_id,
+                                    &mut questions,
+                                    access,
+                                    agent_name,
+                                ) {
+                                    if !send(&event_tx, ev).await {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if consumer_gone {
+                            break;
+                        }
+                    }
+                    if consumer_gone {
+                        break 'main;
+                    }
+                    let injected = match settled {
+                        Ok(Ok(resp)) => {
+                            !slash_steer_no_active
+                                && resp
+                                    .get("stopReason")
+                                    .and_then(Value::as_str)
+                                    == Some("end_turn")
+                        }
+                        Ok(Err(_)) | Err(_) => false,
+                    };
+                    slash_steer_no_active = false;
+                    if interrupted || stopping {
+                    } else if injected {
+                        let (prev, next) = rotate(&mut assistant_message_id);
+                        if !send(
+                            &event_tx,
+                            AgentEvent::Steered {
+                                assistant_message_id: Some(prev),
+                                next_assistant_message_id: Some(next),
+                            },
+                        )
+                        .await
+                        {
+                            break 'main;
+                        }
+                    } else if !is_stopped_steer(text.turn_gen, stopped_through_gen) {
+                        queued_steers.push_back(text);
+                    }
+                }
                 let replacement_rejected = match &res {
                     Err(err) => !is_cancelled_prompt_error(err),
                     Ok(resp) => resp.get("stopReason").and_then(Value::as_str) == Some("error"),
@@ -6919,6 +7013,14 @@ async fn run_session(session: Session) {
                                 .and_then(Value::as_str)
                                 .is_some_and(|id| id != session_id)
                             {
+                                continue;
+                            }
+                            if swallow_slash_steer_ack_notification(
+                                &method,
+                                &params,
+                                slash_steer_ack_filter,
+                                &mut slash_steer_no_active,
+                            ) {
                                 continue;
                             }
                             let opens_tool = update_opens_tool(&method, &params);
@@ -7366,6 +7468,14 @@ async fn run_session(session: Session) {
                                 Ok(json!({ "stopReason": stop }))
                             }));
                         }
+                    }
+                    if swallow_slash_steer_ack_notification(
+                        &method,
+                        &params,
+                        slash_steer_call.is_some(),
+                        &mut slash_steer_no_active,
+                    ) {
+                        continue;
                     }
                     let opens_tool = update_opens_tool(&method, &params);
 
@@ -7832,20 +7942,255 @@ async fn run_session(session: Session) {
                         continue;
                     }
                     if turn.is_some() && !interrupted {
-                        next_text.prepare(
-                            &mut prompt_instructions,
-                            prompt_transform,
-                            request.reasoning,
-                        );
-                        let fut = steering_call_future(&client, &session_id, &next_text);
-                        steering_call = Some((next_text, fut));
-
+                        if slash_steer {
+                            slash_steer_no_active = false;
+                            let fut =
+                                slash_steer_call_future(&client, &session_id, &next_text.text);
+                            slash_steer_call = Some((next_text, fut));
+                        } else {
+                            next_text.prepare(
+                                &mut prompt_instructions,
+                                prompt_transform,
+                                request.reasoning,
+                            );
+                            let fut = steering_call_future(&client, &session_id, &next_text);
+                            steering_call = Some((next_text, fut));
+                        }
                         break;
                     }
                     queued_steers.push_back(next_text);
                 }
             },
 
+            res = async { slash_steer_call.as_mut().expect("guarded by if").1.as_mut().await },
+                if slash_steer_call.is_some() =>
+            {
+                let slash_steer_ack_filter = true;
+                let (text, _) = slash_steer_call.take().expect("guarded by if");
+                let mut consumer_gone = false;
+                while let Ok(inc) = incoming.try_recv() {
+                    match inc {
+                        Incoming::Notification { method, params } => {
+                            if swallow_slash_steer_ack_notification(
+                                &method,
+                                &params,
+                                slash_steer_ack_filter,
+                                &mut slash_steer_no_active,
+                            ) {
+                                continue;
+                            }
+                            let events =
+                                session_update_events(&method, &params, &session_id, &mut subagents);
+                            for ev in events {
+                                if !send(&event_tx, ev).await {
+                                    consumer_gone = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Incoming::Request { id, method, params } => {
+                            for ev in handle_server_request_live(
+                                &client,
+                                id,
+                                &method,
+                                &params,
+                                &request_input,
+                                &session_id,
+                                &mut questions,
+                                access,
+                                agent_name,
+                            ) {
+                                if !send(&event_tx, ev).await {
+                                    consumer_gone = true;
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if consumer_gone {
+                        break;
+                    }
+                }
+                if consumer_gone {
+                    break 'main;
+                }
+                let injected = !slash_steer_no_active
+                    && res.as_ref().ok().and_then(|r| r.get("stopReason")).and_then(|s| s.as_str())
+                        == Some("end_turn");
+                slash_steer_no_active = false;
+                if interrupted || stopping {
+                } else if injected && turn.is_some() {
+                    starve_deadline = None;
+                    consumer_gone = false;
+                    while let Ok(inc) = incoming.try_recv() {
+                        match inc {
+                            Incoming::Notification { method, params } => {
+                                if swallow_slash_steer_ack_notification(
+                                    &method,
+                                    &params,
+                                    slash_steer_ack_filter,
+                                    &mut slash_steer_no_active,
+                                ) {
+                                    continue;
+                                }
+                                let events =
+                                    session_update_events(&method, &params, &session_id, &mut subagents);
+                                for ev in events {
+                                    if !send(&event_tx, ev).await {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            Incoming::Request { id, method, params } => {
+                                for ev in handle_server_request_live(
+                                    &client,
+                                    id,
+                                    &method,
+                                    &params,
+                                    &request_input,
+                                    &session_id,
+                                    &mut questions,
+                                    access,
+                                    agent_name,
+                                ) {
+                                    if !send(&event_tx, ev).await {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if consumer_gone {
+                            break;
+                        }
+                    }
+                    if consumer_gone {
+                        break 'main;
+                    }
+                    let (prev, next) = rotate(&mut assistant_message_id);
+                    if !send(
+                        &event_tx,
+                        AgentEvent::Steered {
+                            assistant_message_id: Some(prev),
+                            next_assistant_message_id: Some(next),
+                        },
+                    )
+                    .await
+                    {
+                        break 'main;
+                    }
+                } else if turn.is_some() {
+                    if !is_stopped_steer(text.turn_gen, stopped_through_gen) {
+                        queued_steers.push_back(text);
+                    }
+                } else {
+                    if is_stopped_steer(text.turn_gen, stopped_through_gen) {
+                        queued_steers
+                            .retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if !is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
+                    turn_gen += 1;
+                    turn_control.set_turn_gen(turn_gen);
+                    if turn_control.take_pending_stop_for(turn_gen) {
+                        note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                        if keep_after_stop(text.turn_gen, Some(turn_gen)) {
+                            queued_steers.push_front(text);
+                        }
+                        queued_steers.retain(|p| keep_after_stop(p.turn_gen, Some(turn_gen)));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if keep_after_stop(next_text.turn_gen, Some(turn_gen)) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        done_current = true;
+                        completed_turn_gen = turn_gen;
+                        if !send(
+                            &event_tx,
+                            AgentEvent::Done {
+                                status: DoneStatus::Interrupted,
+                                result: None,
+                                error: None,
+                                session_id: Some(session_id.clone()),
+                            },
+                        )
+                        .await
+                        {
+                            break 'main;
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
+                    let (prev, next) = rotate(&mut assistant_message_id);
+                    if !send(
+                        &event_tx,
+                        AgentEvent::Steered {
+                            assistant_message_id: Some(prev),
+                            next_assistant_message_id: Some(next),
+                        },
+                    )
+                    .await
+                    {
+                        break 'main;
+                    }
+                    done_current = false;
+                    carried_over_tools.extend(open_tools.drain());
+                    current_prompt_tools.clear();
+                    last_update_at = tokio::time::Instant::now();
+                    prompt_seq += 1;
+                    current_prompt_id =
+                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                    prompt_stall_deadline =
+                        prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                    let mut text = text;
+                    text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
+                    current_prompt = text;
+                    let (rpc_id, next_turn) = prompt_turn(
+                        client.clone(),
+                        session_id.clone(),
+                        &current_prompt,
+                        current_prompt_id.clone(),
+                    );
+                    current_rpc_id = Some(rpc_id);
+                    current_rpc_barrier = None;
+                    turn = Some(next_turn);
+                }
+                while let Some(mut next_text) = steer_backlog.pop_front() {
+                    if is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                        continue;
+                    }
+                    if turn.is_some() && !interrupted {
+                        if slash_steer {
+                            slash_steer_no_active = false;
+                            let fut =
+                                slash_steer_call_future(&client, &session_id, &next_text.text);
+                            slash_steer_call = Some((next_text, fut));
+                        } else {
+                            next_text.prepare(
+                                &mut prompt_instructions,
+                                prompt_transform,
+                                request.reasoning,
+                            );
+                            let fut = steering_call_future(&client, &session_id, &next_text);
+                            steering_call = Some((next_text, fut));
+                        }
+                        break;
+                    }
+                    queued_steers.push_back(next_text);
+                }
+            },
 
             _ = tokio::time::sleep_until(
                 cancel_flush_deadline.unwrap_or_else(tokio::time::Instant::now)
@@ -7942,6 +8287,7 @@ async fn run_session(session: Session) {
                         &mut queued_steers,
                         &mut steer_backlog,
                         &mut steering_call,
+                        &mut slash_steer_call,
                         &mut deferred,
                         &mut deferred_check_deadline,
                         &mut released,
@@ -8372,6 +8718,7 @@ async fn run_session(session: Session) {
                     &mut queued_steers,
                     &mut steer_backlog,
                     &mut steering_call,
+                    &mut slash_steer_call,
                     &mut deferred,
                     &mut deferred_check_deadline,
                     &mut released,
