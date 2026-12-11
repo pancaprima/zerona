@@ -575,7 +575,8 @@ pub(crate) struct Worker {
     input: TranscriptInput,
     width: f32,
     math: MathSettings,
-
+    assistant_markdown: AssistantMarkdownStyle,
+    /// Formulas zatex rejected (bounded; see `MathFailures`).
     math_failures: MathFailures,
     revision: u64,
     shared: Arc<Shared>,

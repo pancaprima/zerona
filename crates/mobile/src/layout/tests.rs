@@ -1446,8 +1446,12 @@ fn visual_rows_take_the_height_their_worker_measures() {
     view.close();
 }
 
-fn rows_of(md: &str, width: f32) -> Vec<RowDisplay> {
+struct RowsPass {
+    rows: Vec<RowDisplay>,
+    style_metrics: HashMap<u16, (f32, f32)>,
+}
 
+fn rows_pass(md: &str, width: f32) -> RowsPass {
     let mut w = worker(width);
     w.input = transcript_one(md);
     let frame = w.pass();

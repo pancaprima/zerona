@@ -733,6 +733,44 @@ impl WorkspaceFiles {
         Ok(subscription)
     }
 
+    fn attach_content_index_listener(
+        &self,
+        checkout_id: &str,
+        root: &Path,
+        watch: &Arc<CheckoutWatch>,
+    ) {
+        let index = self.inner.content_index.clone();
+        let bridge = index.watch_bridge(checkout_id);
+        *lock(&watch.index_bridge) = Some(bridge.clone());
+        index.on_watch_activated(checkout_id.to_string(), root.to_path_buf(), bridge);
+        let mut receiver = watch.changes_tx.subscribe();
+        let checkout_id = checkout_id.to_string();
+        let root = root.to_path_buf();
+        let watch_cancel = watch.cancel.clone();
+        let listener = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = watch_cancel.cancelled() => break,
+                    received = receiver.recv() => match received {
+                        Ok(changes) => index.on_watch_changes(&checkout_id, &root, &changes),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            index.on_watch_changes(
+                                &checkout_id,
+                                &root,
+                                &WorkspaceFileChanges {
+                                    sequence: 0,
+                                    resync_required: true,
+                                    changes: Vec::new(),
+                                },
+                            );
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+        *lock(&watch.index_listener) = Some(listener);
+    }
 
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();

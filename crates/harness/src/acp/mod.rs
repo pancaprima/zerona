@@ -189,7 +189,7 @@ fn grok_spec() -> AcpAgentSpec {
         skill_dirs: Vec::new,
         hidden_commands: &[],
         drops_unstarted_cancelled_prompt: true,
-
+        slash_steer: false,
         access_modes: &[AccessMode::Auto, AccessMode::FullAccess],
     }
 }
@@ -265,7 +265,7 @@ fn devin_spec() -> AcpAgentSpec {
         skill_dirs: Vec::new,
         hidden_commands: &[],
         drops_unstarted_cancelled_prompt: false,
-
+        slash_steer: false,
         access_modes: FULL_ACCESS_ONLY,
 
     }
@@ -1716,6 +1716,7 @@ fn antigravity_spec() -> AcpAgentSpec {
         skill_dirs: antigravity_skill_dirs,
         hidden_commands: &[],
         drops_unstarted_cancelled_prompt: false,
+        slash_steer: false,
         access_modes: &AccessMode::WITH_AUTO,
 
     }
@@ -4270,8 +4271,8 @@ impl AcpHarness {
             effort_values: self.spec.effort_values,
             prompt_complete_extension: self.spec.prompt_complete_extension,
             preempt_steers: self.spec.steering_mode == SteeringMode::StepBoundary,
+            slash_steer: self.spec.slash_steer,
             concurrent_prompt_steer,
-
             devin_selection,
             devin_catalog,
             resend_unstarted: self.spec.drops_unstarted_cancelled_prompt,
@@ -4319,6 +4320,7 @@ struct Session {
     preempt_steers: bool,
     /// Mid-turn `/steer` side prompts (Hermes).
     slash_steer: bool,
+    concurrent_prompt_steer: bool,
     /// Devin: the requested model's catalog group (see `devin_models`).
 
     devin_selection: Option<devin_models::Selection>,
@@ -6301,8 +6303,8 @@ async fn run_session(session: Session) {
         agent_name,
         prompt_complete_extension,
         preempt_steers,
+        slash_steer,
         concurrent_prompt_steer,
-
         devin_selection,
         devin_catalog,
         resend_unstarted,
@@ -8259,17 +8261,25 @@ async fn run_session(session: Session) {
                         current_prompt_tools.clear();
                         last_update_at = tokio::time::Instant::now();
                         prompt_seq += 1;
-                    current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
-                    prompt_stall_deadline =
-                        prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    current_prompt = prompt;
-                    turn = Some(prompt_turn(
-                        client.clone(),
-                        session_id.clone(),
-                        &current_prompt,
-                        current_prompt_id.clone(),
-                    ));
+                        current_prompt_id =
+                            prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_stall_deadline =
+                            prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                        prompt.prepare(
+                            &mut prompt_instructions,
+                            prompt_transform,
+                            request.reasoning,
+                        );
+                        current_prompt = prompt;
+                        let (rpc_id, next_turn) = prompt_turn(
+                            client.clone(),
+                            session_id.clone(),
+                            &current_prompt,
+                            current_prompt_id.clone(),
+                        );
+                        current_rpc_id = Some(rpc_id);
+                        current_rpc_barrier = None;
+                        turn = Some(next_turn);
                     } else if slash_steer && immediate && turn.is_some() {
                         if slash_steer_call.is_some() || steering_call.is_some() {
                             steer_backlog.push_back(prompt);

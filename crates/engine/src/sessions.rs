@@ -804,6 +804,12 @@ impl SessionsEngine {
         let _ = self.inner.generated_images.set((uploads, allowed_root));
     }
 
+    pub(crate) fn generated_images_allowed_root(&self) -> Option<std::path::PathBuf> {
+        self.inner
+            .generated_images
+            .get()
+            .map(|(_, root)| root.clone())
+    }
 
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
         let _ = self.inner.titles.set(titles);
