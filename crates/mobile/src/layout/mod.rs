@@ -677,7 +677,7 @@ impl Worker {
             return false;
         }
         self.assistant_markdown = style;
-        self.rebuild();
+        self.heights.clear();
         true
     }
 

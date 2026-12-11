@@ -856,8 +856,20 @@ pub(crate) fn place_text(t: &PText, x: f32, y: f32, width: f32, out: Option<&mut
                 continue;
             }
             let start = base16 + f.utf16.start as u32;
-            if let Some(formula) = formulas.get(f.span).copied().flatten() {
-
+            // Object-replacement placeholders are never drawn as text.
+            if let Some(embed) = embeds.get(f.span).copied().flatten() {
+                let ib = span.inline_box.unwrap_or(InlineBox { width: 0.0, ascent: 0.0, descent: 0.0 });
+                let avail = (x + width - text_x - span.pad_end).max(0.0);
+                let side = ib.width.min(avail).max(0.0);
+                if side > 0.0 {
+                    let widget_y = baseline - side;
+                    out.widget(
+                        WidgetKind::Image { reference: embed.reference.clone() },
+                        (text_x, widget_y, side, side),
+                        None,
+                    );
+                }
+            } else if let Some(formula) = formulas.get(f.span).copied().flatten() {
                 let avail = x + width - text_x - span.pad_end;
                 let span = formula.span();
                 let scale = if span > avail && avail > 0.0 { avail / span } else { 1.0 };
