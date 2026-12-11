@@ -46,6 +46,10 @@ pub enum ColorRole {
     DiffAddBar,
     DiffDelBar,
     DiffHunk,
+    /// Assistant markdown row: filled card behind prose (opt-in; not user bubbles or tools).
+    ProseCard,
+    /// Hairline around [`ProseCard`].
+    ProseCardBorder,
 
     DangerWash,
     DangerSoft,

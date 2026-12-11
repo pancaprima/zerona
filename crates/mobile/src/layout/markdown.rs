@@ -202,6 +202,12 @@ pub(crate) struct SpanPaint {
     pub chip: bool,
 }
 
+/// Inline markdown image prepared as an atomic box (U+FFFC); outer `[![]](…)`
+/// links are never painted as link hits over the widget.
+#[derive(Debug, Clone)]
+pub(crate) struct InlineImageEmbed {
+    pub reference: String,
+}
 
 pub(crate) struct PText {
     pub p: Prepared,

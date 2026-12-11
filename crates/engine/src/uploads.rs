@@ -145,6 +145,18 @@ impl Uploads {
         &self.inner.dir
     }
 
+    /// Uploads dir plus historical read-only roots (import compatibility).
+    pub(crate) fn read_roots(&self) -> Vec<PathBuf> {
+        let read_only = self
+            .inner
+            .read_only_roots
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        std::iter::once(self.inner.dir.clone())
+            .chain(read_only)
+            .collect()
+    }
 
     pub fn add_read_only_root(&self, root: &Path) {
         let mut roots = self

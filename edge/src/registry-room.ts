@@ -130,6 +130,10 @@ export class RegistryRoom implements DurableObject {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS runner_rooms (device TEXT NOT NULL, room TEXT NOT NULL, PRIMARY KEY (device, room))"
     );
+    const pushColumns = [...ctx.storage.sql.exec("PRAGMA table_info(push_targets)")];
+    if (!pushColumns.some((c) => c.name === "kind")) {
+      ctx.storage.sql.exec("ALTER TABLE push_targets ADD COLUMN kind TEXT NOT NULL DEFAULT 'apns'");
+    }
 
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }

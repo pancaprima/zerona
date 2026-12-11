@@ -13401,6 +13401,8 @@ public enum ColorRole: Equatable, Hashable {
     case diffAddBar
     case diffDelBar
     case diffHunk
+    case proseCard
+    case proseCardBorder
 
     case dangerWash
     case dangerSoft
