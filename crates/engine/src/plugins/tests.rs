@@ -5478,6 +5478,7 @@ async fn plugins_new_plugin_rollback_clears_ownership_and_preserves_replacement_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "fails upstream v0.3.30 on Windows (zeronsh/zeron run 48737116625); fork skip, PR #55")]
 async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_rollback() {
     let f = fixture();
     f.plugins.rescan().await;
@@ -5954,6 +5955,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "fails upstream v0.3.30 on Windows (zeronsh/zeron run 48737116625); fork skip, PR #55")]
 async fn plugins_round23_root_swap_key_rotation_pinned_sign_rollback_and_deferred_off() {
     let (test_key, _) = super::signing::SigningKey::generate().unwrap();
     let test_pub_key = test_key.public();
@@ -7855,6 +7857,7 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "fails upstream v0.3.30 on Windows (zeronsh/zeron run 48737116625); fork skip, PR #55")]
 async fn plugins_entry_with_context_stays_bound_to_published_snapshot_root_and_epoch() {
     let f = fixture();
     let plugins_dir = f.data.join("plugins");

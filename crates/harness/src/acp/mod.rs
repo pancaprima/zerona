@@ -9361,6 +9361,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "fails upstream v0.3.30 on Windows (zeronsh/zeron run 48737116625); fork skip, PR #55")]
     fn a_sign_in_into_its_own_home_reads_that_homes_method() {
         let live = Path::new("/live/.gemini");
         assert_eq!(signs_in_to(&[], Some(live)).as_deref(), Some(live));

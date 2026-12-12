@@ -27,3 +27,9 @@ tests: a_reload_keeps_the_project_editor_open
 luau: Tab and Shift+Tab go through the scopes, each listing its own kind; the arrows move the light within it
 luau: a click on the launcher's blank room keeps it; a click on a row inserts it
 luau: an @ pick goes out as Zeron's file mention
+
+# v0.3.30 sync PR #55 (Prima's decision): fails upstream v0.3.30 (zeronsh/zeron zgx-linux job 149825582213).
+rust: composer_atoms_tests::typing_with_inline_chips_in_a_long_draft_costs_what_a_short_one_does
+rust: route_motion_tests::typing_in_a_long_draft_costs_what_a_short_one_does
+luau: a command of five lines is one line in its row, and opened shows them all
+luau: a run judged away before it hears its own size keeps the height it was laid out at, not a guess
