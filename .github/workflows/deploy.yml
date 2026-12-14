@@ -112,6 +112,8 @@ jobs:
         working-directory: edge
         run: npm test
       - name: card assets
+        env:
+          SKIP_D1_MIGRATIONS: "1"
         working-directory: edge
         run: npm run card-assets
       - name: deploy
