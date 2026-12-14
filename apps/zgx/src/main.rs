@@ -277,7 +277,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cfg!(feature = "beta") {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id("sh.zeron.zerona")? // Zerona fork bundle id
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {

@@ -92,7 +92,7 @@ jobs:
           app="target/package-zgx/Zeron.app"
           plist="$app/Contents/Info.plist"
           plutil -p "$plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = sh.zeron.app
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = sh.zeron.zerona
           test "$(plutil -extract ZeronVersion raw "$plist")" = "$ZGX_VERSION"
           test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.0
           case "$ZGX_VERSION" in

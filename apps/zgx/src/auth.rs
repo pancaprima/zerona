@@ -1,3 +1,7 @@
+//! Account edge URL, WorkOS client, and sign-in for zgx.
+//!
+//! Production (`--features beta`) targets this Zerona fork's edge, not upstream `edge.zeron.sh`.
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -17,10 +21,11 @@ const STAGING: Env = Env {
     client: "client_01KWD0E9SYPV2WE4QN9TP9DP0W",
     port: 27642,
 };
+/// Zerona fork production edge (see `edge/wrangler.zerona.jsonc`).
 const PRODUCTION: Env = Env {
     name: "production",
-    edge: "https://edge.zeron.sh",
-    client: "client_01KWD0EAKZKD50YCQJNYSRE4BY",
+    edge: "https://zerona-edge.pancaprima8.workers.dev",
+    client: "client_01M5MQRDER15D2DWMP40MCRXRH",
     port: 27641,
 };
 
@@ -102,10 +107,15 @@ mod endpoint_tests {
             let at = endpoint_with(vars);
             assert_eq!(
                 (at.name, at.edge.as_str(), at.client.as_str(), at.port),
-                ("production", "https://edge.zeron.sh", "client_01KWD0EAKZKD50YCQJNYSRE4BY", 27641)
+                (
+                    "production",
+                    "https://zerona-edge.pancaprima8.workers.dev",
+                    "client_01M5MQRDER15D2DWMP40MCRXRH",
+                    27641,
+                )
             );
         }
-        assert_eq!(endpoint().edge, "https://edge.zeron.sh");
+        assert_eq!(endpoint().edge, "https://zerona-edge.pancaprima8.workers.dev");
     }
 
     #[cfg(not(feature = "beta"))]
