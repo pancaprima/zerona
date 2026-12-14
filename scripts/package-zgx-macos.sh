@@ -190,10 +190,10 @@ cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-model
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
 
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.zeron.zerona.engine "$APP/Contents/MacOS/Zeron Engine"
   codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
 else
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.zeron.zerona.engine "$APP/Contents/MacOS/Zeron Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"

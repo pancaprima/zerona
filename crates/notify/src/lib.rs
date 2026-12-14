@@ -149,7 +149,7 @@ mod macos {
         })
     }
 
-    const DEFAULT_BUNDLE_ID: &str = "sh.zeron.app";
+    const DEFAULT_BUNDLE_ID: &str = "sh.zeron.zerona"; // Zerona fork macOS app
 
     pub(super) static APP_BUNDLE_ID: OnceLock<String> = OnceLock::new();
 
