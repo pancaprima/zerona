@@ -459,6 +459,7 @@ async fn steers_confirm_on_consumption_and_interrupt_is_terminal_once() {
         message_id: Some("user-id".into()),
         attachments: Vec::new(),
         config: None,
+        immediate: false,
     })
     .await
     .unwrap();
@@ -675,6 +676,7 @@ async fn steering_burst_reaches_one_model_step_and_confirms_each_message_on_cons
                 message_id: Some(format!("user-{i}")),
                 attachments: Vec::new(),
                 config: None,
+                immediate: false,
             })
             .await
             .unwrap();

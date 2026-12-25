@@ -534,6 +534,7 @@ async fn real_omp_steering_bursts_share_the_next_model_call() {
             message_id: Some(format!("burst-user-{i}")),
             attachments: Vec::new(),
             config: None,
+            immediate: false,
         })
         .await
         .unwrap();

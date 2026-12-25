@@ -1130,6 +1130,7 @@ fn full_registry() -> HarnessRegistry {
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
+            on_demand_steer: false,
             steering_mode: SteeringMode::StepBoundary,
             reasoning_levels: Vec::new(),
             installed: true,
