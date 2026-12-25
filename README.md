@@ -1,6 +1,6 @@
 # Zerona
 
-Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
+Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
 
 This repository is a **fork** of [zeronsh/zeron](https://github.com/zeronsh/zeron) maintained by pancaprima. It keeps upstream sync and auth contracts (`edge.zeron.sh`, `zeron://`, `ZERON_*` env vars) so you can still use the shared backend while shipping fork-specific features:
 
